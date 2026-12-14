@@ -50,7 +50,9 @@ st.title("🔗 Nexo PDF")
 st.subheader("Junte PDFs e imagens em um só arquivo, ou divida um PDF em partes — tudo direto no navegador.")
 st.caption("Não salva seus arquivos em disco. Seus arquivos são perdidos quando a página é atualizada.")
 
-tab_merge, tab_split = st.tabs(["🔗 Combinar PDFs", "✂️ Dividir PDF"])
+tab_merge, tab_duplex, tab_split = st.tabs(
+    ["🔗 Combinar PDFs", "📑 Frente e verso", "✂️ Dividir PDF"]
+)
 
 
 # --------------------------------------------------------------------------
@@ -172,6 +174,126 @@ with tab_merge:
                 )
     else:
         st.info("Envie dois ou mais arquivos (PDF e/ou imagens) para começar.")
+
+
+# --------------------------------------------------------------------------
+# Aba: Frente e verso (intercalar)
+# --------------------------------------------------------------------------
+def interleave_order(n_front: int, n_back: int, reversed_back: bool) -> list[tuple[str, int]]:
+    """Devolve a sequência final como [("F", i) ou ("V", j), ...] (índices 0-based).
+
+    Folha i tem frente F[i] e verso V[n_back-1-i] (se o verso estiver invertido)
+    ou V[i]. Se houver uma frente a mais que versos, a última folha fica sem verso.
+    """
+    seq = []
+    for i in range(n_front):
+        seq.append(("F", i))
+        if i < n_back:
+            seq.append(("V", n_back - 1 - i if reversed_back else i))
+    return seq
+
+
+@st.cache_data(show_spinner=False)
+def render_page_png(file_bytes: bytes, index: int, max_dim: int = 220) -> bytes:
+    doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+    try:
+        page = doc[index]
+        scale = max_dim / max(page.rect.width, page.rect.height, 1)
+        return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale)).tobytes("png")
+    finally:
+        doc.close()
+
+
+with tab_duplex:
+    st.subheader("Juntar frente e verso de documentos digitalizados")
+    st.caption(
+        "Escaneou as folhas dos dois lados e o scanner gerou um PDF só com as frentes e outro só "
+        "com os versos (em ordem inversa)? Envie os dois e o Nexo PDF intercala as páginas na ordem correta."
+    )
+
+    c1, c2 = st.columns(2)
+    with c1:
+        front_file = st.file_uploader("1️⃣ PDF das **frentes**", type=["pdf"], key="duplex_front")
+    with c2:
+        back_file = st.file_uploader("2️⃣ PDF dos **versos**", type=["pdf"], key="duplex_back")
+
+    if front_file and back_file:
+        front_bytes, back_bytes = front_file.getvalue(), back_file.getvalue()
+        try:
+            front_reader = PdfReader(io.BytesIO(front_bytes))
+            back_reader = PdfReader(io.BytesIO(back_bytes))
+            n_front, n_back = len(front_reader.pages), len(back_reader.pages)
+        except Exception:
+            st.error("Não foi possível ler um dos PDFs. Verifique se não estão corrompidos ou protegidos por senha.")
+            st.stop()
+
+        st.write(f"Frentes: **{n_front} pág.** · Versos: **{n_back} pág.**")
+
+        reversed_back = st.toggle(
+            "O PDF dos versos está em ordem inversa (última folha primeiro)",
+            value=True,
+            help="É o comportamento habitual ao virar o maço de folhas para escanear o verso. "
+                 "Desligue se o scanner já entregou os versos na ordem certa.",
+        )
+
+        if n_front == n_back:
+            ok = True
+        elif n_front == n_back + 1:
+            ok = True
+            st.info("Há uma frente a mais que versos: a **última folha** será tratada como sem verso.")
+        else:
+            ok = False
+            st.error(
+                f"Quantidade de páginas incompatível: {n_front} frentes e {n_back} versos. "
+                "Os dois arquivos devem ter o mesmo número de páginas (ou uma frente a mais). "
+                "Se o scanner removeu versos em branco, escaneie sem essa opção."
+            )
+
+        if ok:
+            seq = interleave_order(n_front, n_back, reversed_back)
+
+            st.write("**Conferência do processo** — cada linha é uma folha física, na ordem final. Confira se frente e verso combinam:")
+            preview_sheets = sorted({0, 1, 2, n_front - 1} & set(range(n_front)))
+            for i in preview_sheets:
+                has_back = i < n_back
+                back_idx = (n_back - 1 - i) if reversed_back else i
+                pc1, pc2, pc3 = st.columns([1, 1, 2])
+                with pc1:
+                    st.image(render_page_png(front_bytes, i), caption=f"Página {2 * i + 1} do processo (frente)")
+                with pc2:
+                    if has_back:
+                        st.image(render_page_png(back_bytes, back_idx), caption=f"Página {2 * i + 2} do processo (verso)")
+                    else:
+                        st.caption("(sem verso)")
+                with pc3:
+                    first_out = 2 * i + 1
+                    st.write(f"**Folha {i + 1}** do processo → páginas {first_out}" + (f" e {first_out + 1}" if has_back else "") + f"  \n(frente = pág. {i + 1} do arquivo de frentes" + (f"; verso = pág. {back_idx + 1} do arquivo de versos)" if has_back else ")"))
+
+            duplex_name = st.text_input(
+                "Nome do arquivo final",
+                value=re.sub(r"\.pdf$", "", front_file.name, flags=re.IGNORECASE) + "_completo.pdf",
+                key="duplex_output_name",
+            )
+            if not duplex_name.lower().endswith(".pdf"):
+                duplex_name += ".pdf"
+
+            writer = PdfWriter()
+            for kind, idx in seq:
+                writer.add_page((front_reader if kind == "F" else back_reader).pages[idx])
+            out = io.BytesIO()
+            writer.write(out)
+            out.seek(0)
+            st.success(f"PDF final com {len(writer.pages)} páginas, intercaladas frente/verso.")
+            st.download_button(
+                "⬇️ Baixar PDF frente e verso",
+                data=out,
+                file_name=duplex_name,
+                mime="application/pdf",
+                use_container_width=True,
+                type="primary",
+            )
+    else:
+        st.info("Envie o PDF das frentes e o PDF dos versos para começar.")
 
 
 # --------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 
 Aplicativo Web para combinar PDFs e imagens em um único PDF ou dividir PDFs de forma simples e prática.
 - **Combinar** vários PDFs e/ou imagens (JPG, PNG, WEBP...) em um único arquivo PDF, reordenando por arrastar-e-soltar. Cada imagem vira uma página no mesmo formato/proporção da imagem original.
+- **Frente e verso**: une o PDF das frentes com o PDF dos versos (que o scanner entrega em ordem inversa), intercalando as páginas na ordem correta, com conferência visual das folhas.
 - **Dividir** um PDF arrastando miniaturas das páginas para uma caixa de seleção (mais intervalo de páginas, divisão em lote e intervalos personalizados nas opções avançadas).
 
 O resultado sempre pode ser baixado diretamente pelo navegador (PDF único ou `.zip` com várias partes).
